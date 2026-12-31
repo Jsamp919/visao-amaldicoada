@@ -1,4 +1,4 @@
-import OBR,{buildEffect,buildPath,buildImage,Command} from "https://esm.sh/@owlbear-rodeo/sdk@3.1.0";
+import OBR,{buildEffect,buildPath,Command} from "https://esm.sh/@owlbear-rodeo/sdk@3.1.0";
 const NS="br.visao-amaldicoada",CFG=NS+"/visao",EN=NS+"/energia",HT=NS+"/calor",PV=NS+"/previa",SM="com.battle-system.smoke/";
 const DEF={on:false,mode:"formas",range:6,eye:null,walls:true,block:false,black:true,face:0};
 
@@ -106,10 +106,11 @@ async function build(){
  const dir=rot(0,1,(eye?.rotation??0)+cfg.face),cosH=angle>=360?-1.01:Math.cos(angle*Math.PI/360);
  const seen=p=>{const x=p.x-E.x,y=p.y-E.y,d=Math.hypot(x,y);return d<=R&&(d<1||(x*dir.x+y*dir.y)/d>=cosH)};
  const u={c:E,r:R,outA:cfg.black?1:.45,inA:cfg.black?1:ir?.35:.2,dir,cosH,tint:ir?{x:.04,y:.02,z:.16}:{x:.035,y:.035,z:.045}};
- const out=[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"POST_PROCESS",0).build()];
+ const clear=energy&&!cfg.black;
+ const out=clear?[]:[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"POST_PROCESS",0).build()];
  if(!eye)return out;
  const walls=wallsOf(items);
- if(cfg.walls){
+ if(cfg.walls&&!clear){
   const cmds=[];
   for(const[a,b]of walls){
    const n=Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/(dpi/5))||1,p=i=>({x:a.x+(b.x-a.x)*i/n,y:a.y+(b.y-a.y)*i/n});
@@ -123,10 +124,7 @@ async function build(){
   const e={nivel:1,cor:"#4b6bff",...t.metadata[EN]};
   if(energy&&e.nivel<=0&&!mine)continue;
   if(energy&&e.nivel>0)out.push(aura(t,G,e));
-  if(energy&&!cfg.black){ // cópia local para aparecer mesmo sob a névoa
-   out.push(base(buildImage(t.image,t.grid).position(t.position).rotation(t.rotation).scale(t.scale),"CONTROL",1.5).build());
-   continue;
-  }
+  if(clear)continue;
   const m=await mask(t.image.url),w=t.image.width/N,h=t.image.height/N,cx=t.image.width/2,cy=t.image.height/2;
   const circle=Array.from({length:33},(_,i)=>[cx+cx*.84*Math.cos(i*Math.PI/16),cy+cy*.84*Math.sin(i*Math.PI/16)]);
   const shape=(k,z,color,opacity,stroke)=>{ // k encolhe a silhueta em direção ao centro
@@ -194,7 +192,8 @@ async function panel(){
    slider("Alcance (quadrados)",1,40,c.range,range=>save({range})).box);
   if(c.mode==="calor")card.append(el("small",{textContent:"O alcance e o cone do Smoke & Spectre têm prioridade. Ajuste para onde o token olha:"}),
    seg([[0,"Baixo"],[180,"Cima"],[90,"Esquerda"],[-90,"Direita"]],c.face,face=>save({face})));
-  card.append(check("black","Tela preta"),check("walls","Mostrar paredes"));
+  card.append(check("black","Tela preta"));
+  if(c.mode!=="energia"||c.black)card.append(check("walls","Mostrar paredes"));
   if(c.mode!=="calor")card.append(check("block","Paredes escondem tokens"));
   card.append(el("button",{textContent:c.eye?"Trocar o token dos olhos":"Usar token selecionado como olhos",onclick:async()=>{const s=await selection();if(s.length)save({eye:s[0]})}}));
   view.append(card);
