@@ -1,10 +1,11 @@
 import OBR,{buildEffect,buildPath,Command} from "https://esm.sh/@owlbear-rodeo/sdk@3.1.0";
-const NS="br.visao-amaldicoada",CFG=NS+"/visao",EN=NS+"/energia",SM="com.battle-system.smoke/";
-const DEF={on:false,mode:"formas",range:6,eye:null,walls:true,block:false};
+const NS="br.visao-amaldicoada",CFG=NS+"/visao",EN=NS+"/energia",HT=NS+"/calor",SM="com.battle-system.smoke/";
+const DEF={on:false,mode:"formas",range:6,eye:null,walls:true,block:false,black:true,face:0};
 
-const DARK=`uniform vec2 c; uniform float r;
-half4 main(float2 p){float d=distance(p,c);float rim=1.0-smoothstep(0.0,r*0.012,abs(d-r));
-float v=(d<r?0.035:0.0)+rim*0.3;return half4(half3(v),1.0);}`;
+const DARK=`uniform vec2 c; uniform float r; uniform float outA; uniform float inA; uniform vec2 dir; uniform float cosH; uniform vec3 tint;
+half4 main(float2 p){float2 v=p-c;float d=length(v);float cone=step(cosH,dot(v/max(d,0.001),dir));float ins=step(d,r)*cone;
+float a=mix(outA,inA,ins);float rim=(1.0-smoothstep(0.0,r*0.012,abs(d-r)))*cone*0.25;
+float3 col=tint*ins*a+float3(rim);return half4(half3(col),min(1.0,a+rim));}`;
 
 // Chama em "cel shading": núcleo escuro, borda viva e serrilhada, 12 quadros/s
 const AURA=`uniform vec2 size; uniform float time; uniform vec3 col; uniform float core; uniform float power; uniform float seed;
@@ -67,6 +68,20 @@ function aura(t,G,e){
   .sksl(AURA).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"CONTROL",2).build();
 }
 
+const RAMP=["#1b1f8a","#6a1fb5","#d6336c","#ff8c1a","#fff3b0"];
+function heat(n){const x=Math.max(0,Math.min(10,n))/2.5,i=Math.min(3,Math.floor(x)),f=x-i;
+ return"#"+[1,3,5].map(k=>{const a=parseInt(RAMP[i].slice(k,k+2),16),b=parseInt(RAMP[i+1].slice(k,k+2),16);return Math.round(a+(b-a)*f).toString(16).padStart(2,"0")}).join("")}
+// cone e alcance lidos do token no Smoke & Spectre
+async function smokeSight(eye,dpi,cfg){
+ let range=cfg.range*dpi,angle=360;
+ const m=eye.metadata,angles=Object.keys(m).filter(k=>k.startsWith(SM)&&/angle/i.test(k)).map(k=>+m[k]).filter(v=>v>0);
+ if(angles.length)angle=Math.min(360,Math.max(...angles));
+ const v=parseFloat(m[SM+"visionRange"]);
+ if(v>0)range=v/((await OBR.scene.grid.getScale()).parsed.multiplier||1)*dpi;
+ return{range,angle};
+}
+const disc=(x,y,r)=>Array.from({length:21},(_,i)=>[i?Command.LINE:Command.MOVE,x+r*Math.cos(i*Math.PI/10),y+r*Math.sin(i*Math.PI/10)]);
+
 async function build(){
  if(!await OBR.scene.isReady())return[];
  const cfg={...DEF,...(await OBR.scene.getMetadata())[CFG]?.[OBR.player.id]};
@@ -74,39 +89,53 @@ async function build(){
  if(!cfg.on&&!gm)return[];
  const items=await OBR.scene.items.getItems(),dpi=await OBR.scene.grid.getDpi();
  const tokens=items.filter(i=>i.type==="IMAGE"&&i.visible&&["CHARACTER","MOUNT"].includes(i.layer));
- // prévia do mestre: aura nos tokens com nível definido, sem escurecer a tela
- if(!cfg.on)return tokens.filter(t=>t.metadata[EN]?.nivel>0).map(t=>aura(t,geo(t,dpi),t.metadata[EN]));
+ if(!cfg.on){ // prévia do mestre
+  const out=[];
+  for(const t of tokens){
+   const G=geo(t,dpi),e=t.metadata[EN],h=t.metadata[HT];
+   if(e?.nivel>0)out.push(aura(t,G,e));
+   if(h)out.push(base(path(disc(G.c.x+G.s*.38,G.c.y-G.s*.38,dpi*.1)).fillColor(heat(h.nivel)).fillOpacity(1).strokeColor("#ffffff").strokeWidth(dpi/60),"CONTROL",4).build());
+  }
+  return out;
+ }
  const eye=tokens.find(t=>t.id===cfg.eye)??tokens.find(t=>t.createdUserId===OBR.player.id);
- const E=eye?geo(eye,dpi).c:{x:0,y:0},R=eye?cfg.range*dpi:0;
- const out=[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms([{name:"c",value:E},{name:"r",value:R}]),"POST_PROCESS",0).build()];
+ const ir=cfg.mode==="calor",energy=cfg.mode==="energia";
+ const E=eye?geo(eye,dpi).c:{x:0,y:0};
+ const{range:R,angle}=!eye?{range:0,angle:360}:ir?await smokeSight(eye,dpi,cfg):{range:cfg.range*dpi,angle:360};
+ const dir=rot(0,1,(eye?.rotation??0)+cfg.face),cosH=angle>=360?-1.01:Math.cos(angle*Math.PI/360);
+ const seen=p=>{const x=p.x-E.x,y=p.y-E.y,d=Math.hypot(x,y);return d<=R&&(d<1||(x*dir.x+y*dir.y)/d>=cosH)};
+ const u={c:E,r:R,outA:cfg.black?1:.45,inA:cfg.black?1:ir?.35:.2,dir,cosH,tint:ir?{x:.04,y:.02,z:.16}:{x:.035,y:.035,z:.045}};
+ const out=[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"POST_PROCESS",0).build()];
  if(!eye)return out;
  const walls=wallsOf(items);
  if(cfg.walls){
   const cmds=[];
   for(const[a,b]of walls){
    const n=Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/(dpi/5))||1,p=i=>({x:a.x+(b.x-a.x)*i/n,y:a.y+(b.y-a.y)*i/n});
-   for(let i=0;i<n;i++){const u=p(i),v=p(i+1);if(Math.hypot(u.x-E.x,u.y-E.y)<R)cmds.push([Command.MOVE,u.x,u.y],[Command.LINE,v.x,v.y])}
+   for(let i=0;i<n;i++){const v=p(i),w=p(i+1);if(seen(v))cmds.push([Command.MOVE,v.x,v.y],[Command.LINE,w.x,w.y])}
   }
   if(cmds.length)out.push(base(path(cmds).fillOpacity(0).strokeColor("#77738c").strokeWidth(dpi/30),"CONTROL",1).build());
  }
  for(const t of tokens){
   const G=geo(t,dpi),mine=t.id===eye.id;
-  if(!mine&&(Math.hypot(G.c.x-E.x,G.c.y-E.y)>R||(cfg.block&&walls.some(w=>w.blocking&&hits(E,G.c,w)))))continue;
-  const e={nivel:1,cor:"#4b6bff",...t.metadata[EN]},energy=cfg.mode==="energia";
+  if(!mine&&(!seen(G.c)||((ir||cfg.block)&&walls.some(w=>w.blocking&&hits(E,G.c,w)))))continue;
+  const e={nivel:1,cor:"#4b6bff",...t.metadata[EN]};
   if(energy&&e.nivel<=0&&!mine)continue;
   if(energy&&e.nivel>0)out.push(aura(t,G,e));
-  const m=await mask(t.image.url),cmds=[];
-  if(m){
-   const w=t.image.width/N,h=t.image.height/N;
-   for(const[x,y,len]of energy?m.fill:m.edge){
-    const q=[[x,y],[x+len,y],[x+len,y+1.15],[x,y+1.15]].map(([a,b])=>G.at(a*w,b*h));
+  if(energy&&!cfg.black)continue;
+  const m=await mask(t.image.url),w=t.image.width/N,h=t.image.height/N,cx=t.image.width/2,cy=t.image.height/2;
+  const circle=Array.from({length:33},(_,i)=>[cx+cx*.84*Math.cos(i*Math.PI/16),cy+cy*.84*Math.sin(i*Math.PI/16)]);
+  const shape=(k,z,color,opacity,stroke)=>{ // k encolhe a silhueta em direção ao centro
+   const at=(x,y)=>G.at(cx+(x-cx)*k,cy+(y-cy)*k),cmds=[];
+   if(m)for(const[x,y,len]of energy||ir?m.fill:m.edge){
+    const q=[[x,y],[x+len,y],[x+len,y+1.15],[x,y+1.15]].map(([a,b])=>at(a*w,b*h));
     cmds.push([Command.MOVE,q[0].x,q[0].y],...q.slice(1).map(p=>[Command.LINE,p.x,p.y]),[Command.CLOSE]);
-   }
-  }else{ // imagem bloqueada pelo servidor: usa um círculo
-   for(let i=0;i<=32;i++){const a=i*Math.PI/16,p=G.at(t.image.width*(.5+.42*Math.cos(a)),t.image.height*(.5+.42*Math.sin(a)));cmds.push([i?Command.LINE:Command.MOVE,p.x,p.y])}
-  }
-  out.push(base(path(cmds).position(t.position).rotation(t.rotation).fillColor(energy?"#05040c":"#eeeeee")
-   .fillOpacity(m?1:energy?1:0).strokeColor("#eeeeee").strokeWidth(m?0:dpi/25),"CONTROL",3).build());
+   }else circle.forEach(([x,y],i)=>{const p=at(x,y);cmds.push([i?Command.LINE:Command.MOVE,p.x,p.y])});
+   out.push(base(path(cmds).position(t.position).rotation(t.rotation).fillColor(color).fillOpacity(opacity).strokeColor(color).strokeWidth(stroke),"CONTROL",z).build());
+  };
+  if(ir){const n=t.metadata[HT]?.nivel??5;shape(1,3,heat(n-3),.95,0);shape(.72,4,heat(n),.95,0);shape(.42,5,heat(n+2),.95,0)}
+  else if(energy)shape(1,3,"#05040c",1,0);
+  else shape(1,3,"#eeeeee",m?1:0,m?0:dpi/25);
  }
  return out;
 }
@@ -127,6 +156,7 @@ async function sync(){
 }
 
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+let tab="tokens";
 async function panel(){
  const app=document.getElementById("app");
  if(await OBR.player.getRole()!=="GM"){app.textContent="Só o mestre controla as visões.";return}
@@ -134,24 +164,36 @@ async function panel(){
  const all=(await OBR.scene.getMetadata())[CFG]??{};
  const players=[...await OBR.party.getPlayers(),{id:OBR.player.id,name:"Eu (teste do mestre)"}];
  const selection=async()=>{const s=await OBR.player.getSelection();if(!s?.length)OBR.notification.show("Selecione um token no mapa primeiro.");return s??[]};
- const nivel=el("input",{type:"number",min:0,max:10,value:3}),cor=el("input",{type:"color",value:"#4b6bff"});
- app.replaceChildren(el("h2",{textContent:"Energia dos tokens"}),el("fieldset",{},
-  el("label",{},"Nível (0 a 10)",nivel,cor),
-  el("button",{textContent:"Aplicar aos tokens selecionados",onclick:async()=>{
-   const ids=await selection();if(!ids.length)return;
-   await OBR.scene.items.updateItems(ids,list=>list.forEach(i=>i.metadata[EN]={nivel:Math.max(0,Math.min(10,+nivel.value)),cor:cor.value}));
-   OBR.notification.show(`Nível ${nivel.value} aplicado a ${ids.length} token(s).`)}})),el("h2",{textContent:"Visão dos jogadores"}));
- for(const p of players){
+ const seg=(opts,cur,pick)=>el("div",{className:"seg"},...opts.map(([v,t])=>el("button",{textContent:t,className:v===cur?"on":"",onclick:()=>pick(v)})));
+ const slider=(text,min,max,value,done=()=>{},cls="")=>{
+  const out=el("b",{textContent:value}),input=el("input",{type:"range",min,max,value,className:cls,oninput:()=>out.textContent=input.value,onchange:()=>done(+input.value)});
+  return{input,box:el("div",{},el("label",{},text,out),input)}};
+ const apply=async(key,value,label)=>{const ids=await selection();if(!ids.length)return;
+  await OBR.scene.items.updateItems(ids,list=>{for(const i of list)i.metadata[key]=value()});
+  OBR.notification.show(`${label} aplicado a ${ids.length} token(s).`)};
+ const view=el("div");
+ if(tab==="tokens"){
+  const en=slider("Nível",0,10,3),cor=el("input",{type:"color",value:"#4b6bff"}),ht=slider("Temperatura",0,10,5,undefined,"heat");
+  view.append(
+   el("div",{className:"card"},el("h3",{textContent:"Energia amaldiçoada"}),en.box,el("label",{},"Cor da aura",cor),
+    el("button",{className:"main",textContent:"Aplicar energia",onclick:()=>apply(EN,()=>({nivel:+en.input.value,cor:cor.value}),"Nível de energia")})),
+   el("div",{className:"card"},el("h3",{textContent:"Calor do corpo"}),ht.box,el("small",{textContent:"0 é frio, 5 é um corpo vivo comum, 10 é escaldante."}),
+    el("button",{className:"main",textContent:"Aplicar calor",onclick:()=>apply(HT,()=>({nivel:+ht.input.value}),"Calor")})));
+ }else for(const p of players){
   const c={...DEF,...all[p.id]};
   const save=async patch=>{const now=(await OBR.scene.getMetadata())[CFG]??{};await OBR.scene.setMetadata({[CFG]:{...now,[p.id]:{...DEF,...now[p.id],...patch}}})};
-  const check=(key,text)=>el("label",{},el("input",{type:"checkbox",checked:c[key],onchange:e=>save({[key]:e.target.checked})}),text);
-  const mode=el("select",{onchange:e=>save({mode:e.target.value})},el("option",{value:"formas",textContent:"Formas (contorno)"}),el("option",{value:"energia",textContent:"Energia amaldiçoada"}));
-  mode.value=c.mode;
-  app.append(el("fieldset",{},el("legend",{textContent:p.name}),check("on","Visão especial ligada"),mode,
-   el("label",{},"Alcance (quadrados)",el("input",{type:"number",min:1,max:100,value:c.range,onchange:e=>save({range:+e.target.value||6})})),
-   el("button",{textContent:c.eye?"Trocar token do jogador":"Usar token selecionado como olhos",onclick:async()=>{const s=await selection();if(s.length)save({eye:s[0]})}}),
-   check("walls","Mostrar paredes do Smoke & Spectre"),check("block","Paredes escondem tokens")));
+  const check=(key,text)=>el("label",{},text,el("input",{type:"checkbox",checked:c[key],onchange:e=>save({[key]:e.target.checked})}));
+  const card=el("div",{className:"card"},el("label",{},el("h3",{textContent:p.name}),el("input",{type:"checkbox",checked:c.on,ariaLabel:"Visão ligada",onchange:e=>save({on:e.target.checked})})),
+   seg([["formas","Formas"],["energia","Energia"],["calor","Infravermelho"]],c.mode,mode=>save({mode})),
+   slider("Alcance (quadrados)",1,40,c.range,range=>save({range})).box);
+  if(c.mode==="calor")card.append(el("small",{textContent:"O alcance e o cone do Smoke & Spectre têm prioridade. Ajuste para onde o token olha:"}),
+   seg([[0,"Baixo"],[180,"Cima"],[90,"Esquerda"],[-90,"Direita"]],c.face,face=>save({face})));
+  card.append(check("black","Tela preta"),check("walls","Mostrar paredes"));
+  if(c.mode!=="calor")card.append(check("block","Paredes escondem tokens"));
+  card.append(el("button",{textContent:c.eye?"Trocar o token dos olhos":"Usar token selecionado como olhos",onclick:async()=>{const s=await selection();if(s.length)save({eye:s[0]})}}));
+  view.append(card);
  }
+ app.replaceChildren(seg([["tokens","Tokens"],["jogadores","Jogadores"]],tab,v=>{tab=v;panel()}),view);
 }
 
 OBR.onReady(()=>{
