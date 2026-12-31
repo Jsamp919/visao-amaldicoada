@@ -15,7 +15,7 @@ half4 main(float2 xy){float2 p=xy/size*2.0-1.0;
 float t=floor(mod(time,600.0)*12.0)/12.0+seed;
 float2 q=p*float2(5.0,3.5)+float2(sin(t*2.0+p.y*6.0)*0.3,t*(2.0+power*3.0));
 float k=n(q)*0.65+n(q*2.3+float2(0,t*3.0))*0.35;
-float d=length(p*float2(1.0,p.y<0.0?0.72:1.15));
+float d=length(p*float2(1.0,p.y<0.0?0.72:1.15))+max(0.0,-p.y-0.7)*0.9;
 float edge=core+(0.98-core)*k*k*1.5;
 if(d>min(edge,0.98)){float s=step(0.8,n(q*3.0+float2(7,t*4.0)))*step(d,edge+0.12)*step(d,0.98);return half4(half3(col)*s,s);}
 float x=(edge-d)/max(edge,0.01);
@@ -60,12 +60,22 @@ function wallsOf(items){
 const base=(b,layer,z)=>b.layer(layer).zIndex(z).disableAutoZIndex(true).disableHit(true).locked(true).metadata({[NS+"/local"]:true});
 const path=cmds=>buildPath().commands(cmds).position({x:0,y:0});
 
+function aura(t,G,e){
+ const power=Math.min(10,e.nivel)/10,size=G.s*(1.35+power*2);
+ const u={col:rgb(e.cor),core:Math.min(.75,G.s*.9/size),power,seed:(G.s+t.id.charCodeAt(0))%17};
+ return base(buildEffect().effectType("STANDALONE").width(size).height(size).position({x:G.c.x-size/2,y:G.c.y-size/2})
+  .sksl(AURA).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"CONTROL",2).build();
+}
+
 async function build(){
  if(!await OBR.scene.isReady())return[];
  const cfg={...DEF,...(await OBR.scene.getMetadata())[CFG]?.[OBR.player.id]};
- if(!cfg.on)return[];
+ const gm=await OBR.player.getRole()==="GM";
+ if(!cfg.on&&!gm)return[];
  const items=await OBR.scene.items.getItems(),dpi=await OBR.scene.grid.getDpi();
  const tokens=items.filter(i=>i.type==="IMAGE"&&i.visible&&["CHARACTER","MOUNT"].includes(i.layer));
+ // prévia do mestre: aura nos tokens com nível definido, sem escurecer a tela
+ if(!cfg.on)return tokens.filter(t=>t.metadata[EN]?.nivel>0).map(t=>aura(t,geo(t,dpi),t.metadata[EN]));
  const eye=tokens.find(t=>t.id===cfg.eye)??tokens.find(t=>t.createdUserId===OBR.player.id);
  const E=eye?geo(eye,dpi).c:{x:0,y:0},R=eye?cfg.range*dpi:0;
  const out=[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms([{name:"c",value:E},{name:"r",value:R}]),"POST_PROCESS",0).build()];
@@ -84,12 +94,7 @@ async function build(){
   if(!mine&&(Math.hypot(G.c.x-E.x,G.c.y-E.y)>R||(cfg.block&&walls.some(w=>w.blocking&&hits(E,G.c,w)))))continue;
   const e={nivel:1,cor:"#4b6bff",...t.metadata[EN]},energy=cfg.mode==="energia";
   if(energy&&e.nivel<=0&&!mine)continue;
-  if(energy&&e.nivel>0){
-   const power=e.nivel/10,size=G.s*(1.35+power*2);
-   const u={col:rgb(e.cor),core:Math.min(.75,G.s*.9/size),power,seed:(G.s+t.id.charCodeAt(0))%17};
-   out.push(base(buildEffect().effectType("STANDALONE").width(size).height(size).position({x:G.c.x-size/2,y:G.c.y-size/2})
-    .sksl(AURA).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"CONTROL",2).build());
-  }
+  if(energy&&e.nivel>0)out.push(aura(t,G,e));
   const m=await mask(t.image.url),cmds=[];
   if(m){
    const w=t.image.width/N,h=t.image.height/N;
@@ -135,7 +140,7 @@ async function panel(){
   el("button",{textContent:"Aplicar aos tokens selecionados",onclick:async()=>{
    const ids=await selection();if(!ids.length)return;
    await OBR.scene.items.updateItems(ids,list=>list.forEach(i=>i.metadata[EN]={nivel:Math.max(0,Math.min(10,+nivel.value)),cor:cor.value}));
-   OBR.notification.show("Energia definida.")}})),el("h2",{textContent:"Visão dos jogadores"}));
+   OBR.notification.show(`Nível ${nivel.value} aplicado a ${ids.length} token(s).`)}})),el("h2",{textContent:"Visão dos jogadores"}));
  for(const p of players){
   const c={...DEF,...all[p.id]};
   const save=async patch=>{const now=(await OBR.scene.getMetadata())[CFG]??{};await OBR.scene.setMetadata({[CFG]:{...now,[p.id]:{...DEF,...now[p.id],...patch}}})};
