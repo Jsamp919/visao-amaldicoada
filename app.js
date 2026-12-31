@@ -1,5 +1,5 @@
-import OBR,{buildEffect,buildPath,Command} from "https://esm.sh/@owlbear-rodeo/sdk@3.1.0";
-const NS="br.visao-amaldicoada",CFG=NS+"/visao",EN=NS+"/energia",HT=NS+"/calor",SM="com.battle-system.smoke/";
+import OBR,{buildEffect,buildPath,buildImage,Command} from "https://esm.sh/@owlbear-rodeo/sdk@3.1.0";
+const NS="br.visao-amaldicoada",CFG=NS+"/visao",EN=NS+"/energia",HT=NS+"/calor",PV=NS+"/previa",SM="com.battle-system.smoke/";
 const DEF={on:false,mode:"formas",range:6,eye:null,walls:true,block:false,black:true,face:0};
 
 const DARK=`uniform vec2 c; uniform float r; uniform float outA; uniform float inA; uniform vec2 dir; uniform float cosH; uniform vec3 tint;
@@ -90,6 +90,7 @@ async function build(){
  const items=await OBR.scene.items.getItems(),dpi=await OBR.scene.grid.getDpi();
  const tokens=items.filter(i=>i.type==="IMAGE"&&i.visible&&["CHARACTER","MOUNT"].includes(i.layer));
  if(!cfg.on){ // prévia do mestre
+  if(!(await OBR.scene.getMetadata())[PV])return[];
   const out=[];
   for(const t of tokens){
    const G=geo(t,dpi),e=t.metadata[EN],h=t.metadata[HT];
@@ -122,7 +123,10 @@ async function build(){
   const e={nivel:1,cor:"#4b6bff",...t.metadata[EN]};
   if(energy&&e.nivel<=0&&!mine)continue;
   if(energy&&e.nivel>0)out.push(aura(t,G,e));
-  if(energy&&!cfg.black)continue;
+  if(energy&&!cfg.black){ // cópia local para aparecer mesmo sob a névoa
+   out.push(base(buildImage(t.image,t.grid).position(t.position).rotation(t.rotation).scale(t.scale),"CONTROL",1.5).build());
+   continue;
+  }
   const m=await mask(t.image.url),w=t.image.width/N,h=t.image.height/N,cx=t.image.width/2,cy=t.image.height/2;
   const circle=Array.from({length:33},(_,i)=>[cx+cx*.84*Math.cos(i*Math.PI/16),cy+cy*.84*Math.sin(i*Math.PI/16)]);
   const shape=(k,z,color,opacity,stroke)=>{ // k encolhe a silhueta em direção ao centro
@@ -179,6 +183,8 @@ async function panel(){
     el("button",{className:"main",textContent:"Aplicar energia",onclick:()=>apply(EN,()=>({nivel:+en.input.value,cor:cor.value}),"Nível de energia")})),
    el("div",{className:"card"},el("h3",{textContent:"Calor do corpo"}),ht.box,el("small",{textContent:"0 é frio, 5 é um corpo vivo comum, 10 é escaldante."}),
     el("button",{className:"main",textContent:"Aplicar calor",onclick:()=>apply(HT,()=>({nivel:+ht.input.value}),"Calor")})));
+ const on=el("input",{type:"checkbox",checked:!!(await OBR.scene.getMetadata())[PV],onchange:e=>OBR.scene.setMetadata({[PV]:e.target.checked})});
+  view.append(el("div",{className:"card"},el("label",{},"Mostrar prévia na minha tela",on)));
  }else for(const p of players){
   const c={...DEF,...all[p.id]};
   const save=async patch=>{const now=(await OBR.scene.getMetadata())[CFG]??{};await OBR.scene.setMetadata({[CFG]:{...now,[p.id]:{...DEF,...now[p.id],...patch}}})};
