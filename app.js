@@ -59,12 +59,13 @@ function wallsOf(items){
  return out;
 }
 const base=(b,layer,z)=>b.layer(layer).zIndex(z).disableAutoZIndex(true).disableHit(true).locked(true).metadata({[NS+"/local"]:true});
+const follow=(b,id,off=[])=>b.attachedTo(id).disableAttachmentBehavior(["SCALE","COPY",...off]);
 const path=cmds=>buildPath().commands(cmds).position({x:0,y:0});
 
 function aura(t,G,e){
  const power=Math.min(10,e.nivel)/10,size=G.s*(1.35+power*2);
  const u={col:rgb(e.cor),core:Math.min(.75,G.s*.9/size),power,seed:(G.s+t.id.charCodeAt(0))%17};
- return base(buildEffect().effectType("STANDALONE").width(size).height(size).position({x:G.c.x-size/2,y:G.c.y-size/2})
+ return base(follow(buildEffect(),t.id,["ROTATION"]).effectType("STANDALONE").width(size).height(size).position({x:G.c.x-size/2,y:G.c.y-size/2})
   .sksl(AURA).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"CONTROL",2).build();
 }
 
@@ -88,18 +89,18 @@ async function build(){
  const gm=await OBR.player.getRole()==="GM";
  if(!cfg.on&&!gm)return[];
  const items=await OBR.scene.items.getItems(),dpi=await OBR.scene.grid.getDpi();
- const tokens=items.filter(i=>i.type==="IMAGE"&&i.visible&&["CHARACTER","MOUNT"].includes(i.layer));
+ const tokens=items.filter(i=>i.type==="IMAGE"&&i.visible&&(cfg.on&&cfg.mode==="formas"?["CHARACTER","MOUNT","PROP","ATTACHMENT"]:["CHARACTER","MOUNT"]).includes(i.layer));
  if(!cfg.on){ // prévia do mestre
   if(!(await OBR.scene.getMetadata())[PV])return[];
   const out=[];
   for(const t of tokens){
    const G=geo(t,dpi),e=t.metadata[EN],h=t.metadata[HT];
    if(e?.nivel>0)out.push(aura(t,G,e));
-   if(h)out.push(base(path(disc(G.c.x+G.s*.38,G.c.y-G.s*.38,dpi*.1)).fillColor(heat(h.nivel)).fillOpacity(1).strokeColor("#ffffff").strokeWidth(dpi/60),"CONTROL",4).build());
+   if(h)out.push(base(follow(path(disc(G.c.x+G.s*.38,G.c.y-G.s*.38,dpi*.1)).fillColor(heat(h.nivel)).fillOpacity(1).strokeColor("#ffffff").strokeWidth(dpi/60),t.id,["ROTATION"]),"CONTROL",4).build());
   }
   return out;
  }
- const eye=tokens.find(t=>t.id===cfg.eye)??tokens.find(t=>t.createdUserId===OBR.player.id);
+ const eye=tokens.find(t=>t.id===cfg.eye)??tokens.find(t=>t.createdUserId===OBR.player.id&&["CHARACTER","MOUNT"].includes(t.layer));
  const ir=cfg.mode==="calor",energy=cfg.mode==="energia";
  const E=eye?geo(eye,dpi).c:{x:0,y:0};
  const{range:R,angle}=!eye?{range:0,angle:360}:ir?await smokeSight(eye,dpi,cfg):{range:cfg.range*dpi,angle:360};
@@ -107,14 +108,19 @@ async function build(){
  const seen=p=>{const x=p.x-E.x,y=p.y-E.y,d=Math.hypot(x,y);return d<=R&&(d<1||(x*dir.x+y*dir.y)/d>=cosH)};
  const u={c:E,r:R,outA:cfg.black?1:.45,inA:cfg.black?1:ir?.35:.2,dir,cosH,tint:ir?{x:.04,y:.02,z:.16}:{x:.035,y:.035,z:.045}};
  const clear=energy&&!cfg.black;
- const out=clear?[]:[base(buildEffect().effectType("VIEWPORT").sksl(DARK).uniforms(Object.entries(u).map(([name,value])=>({name,value}))),"POST_PROCESS",0).build()];
+ const S=dpi*600,at=eye?{x:S/2,y:S/2}:E;
+ const dark=eye?follow(buildEffect().effectType("STANDALONE").width(S).height(S).position({x:E.x-S/2,y:E.y-S/2}),eye.id,["ROTATION","VISIBLE"]):buildEffect().effectType("VIEWPORT");
+ const out=clear?[]:[base(dark.sksl(DARK).uniforms(Object.entries({...u,c:at}).map(([name,value])=>({name,value}))),"POST_PROCESS",0).build()];
  if(!eye)return out;
  const walls=wallsOf(items);
  if(cfg.walls&&!clear){
   const cmds=[];
+  const solid=walls.filter(w=>w.blocking).map(([a,b])=>{const l=Math.hypot(b.x-a.x,b.y-a.y)||1,x=(b.x-a.x)/l,y=(b.y-a.y)/l;return[{x:a.x-x,y:a.y-y},{x:b.x+x,y:b.y+y}]});
+  const visible=(v,w)=>{const m={x:(v.x+w.x)/2,y:(v.y+w.y)/2},k=1-3/(Math.hypot(m.x-E.x,m.y-E.y)||1);
+   const end={x:E.x+(m.x-E.x)*k,y:E.y+(m.y-E.y)*k};return seen(m)&&!solid.some(s=>hits(E,end,s))};
   for(const[a,b]of walls){
-   const n=Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/(dpi/5))||1,p=i=>({x:a.x+(b.x-a.x)*i/n,y:a.y+(b.y-a.y)*i/n});
-   for(let i=0;i<n;i++){const v=p(i),w=p(i+1);if(seen(v))cmds.push([Command.MOVE,v.x,v.y],[Command.LINE,w.x,w.y])}
+   const n=Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/(dpi/8))||1,p=i=>({x:a.x+(b.x-a.x)*i/n,y:a.y+(b.y-a.y)*i/n});
+   for(let i=0;i<n;i++){const v=p(i),w=p(i+1);if(visible(v,w))cmds.push([Command.MOVE,v.x,v.y],[Command.LINE,w.x,w.y])}
   }
   if(cmds.length)out.push(base(path(cmds).fillOpacity(0).strokeColor("#77738c").strokeWidth(dpi/30),"CONTROL",1).build());
  }
@@ -133,7 +139,7 @@ async function build(){
     const q=[[x,y],[x+len,y],[x+len,y+1.15],[x,y+1.15]].map(([a,b])=>at(a*w,b*h));
     cmds.push([Command.MOVE,q[0].x,q[0].y],...q.slice(1).map(p=>[Command.LINE,p.x,p.y]),[Command.CLOSE]);
    }else circle.forEach(([x,y],i)=>{const p=at(x,y);cmds.push([i?Command.LINE:Command.MOVE,p.x,p.y])});
-   out.push(base(path(cmds).position(t.position).rotation(t.rotation).fillColor(color).fillOpacity(opacity).strokeColor(color).strokeWidth(stroke),"CONTROL",z).build());
+   out.push(base(follow(path(cmds),t.id).position(t.position).rotation(t.rotation).fillColor(color).fillOpacity(opacity).strokeColor(color).strokeWidth(stroke),"CONTROL",z).build());
   };
   if(ir){const n=t.metadata[HT]?.nivel??5;shape(1,3,heat(n-3),.95,0);shape(.72,4,heat(n),.95,0);shape(.42,5,heat(n+2),.95,0)}
   else if(energy)shape(1,3,"#05040c",1,0);
